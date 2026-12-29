@@ -1765,7 +1765,8 @@ if(location.hostname.endsWith(".github.io")){
     <div class="sim-top">
       <button class="back-btn" data-go="home">‹ Back</button>
       <div class="sim-title"><span class="red">MEGA CODE</span> SIMULATION</div>
-      <button class="sim-top-btn" id="simSoundBtn">SOUND ON</button>
+      <button class="sim-top-btn" id="simSoundBtn" aria-pressed="true"
+              aria-label="Monitor sound on or off">SOUND ON</button>
       <button class="sim-top-btn" id="simFsBtn" aria-label="Full screen">⛶</button>
     </div>
     <div class="sim-main">
@@ -6475,7 +6476,7 @@ return function(text){
       tone(660, 0.15, 0.16, 0); tone(660, 0.15, 0.16, 0.28);
     }
   }
-  var simLastBeatKey = "", simVitalsAt = 0;
+  var simLastBeatKey = "", simVitalsAt = 0, simLastFrameT = -1;
 
   function simTime(){ return (Date.now() - simStart) / 1000; }
 
@@ -6771,7 +6772,7 @@ return function(text){
   function setRhythm(r){
     simRhythm = r;
     manualBp = null; manualSpo2 = null; manualHr = null; hrOffset = 0;
-    simLastBeatKey = "";
+    simLastBeatKey = ""; simLastFrameT = -1;
     var btns = $("rhythmGrid").children;
     for(var i = 0; i < btns.length; i++){
       btns[i].classList.toggle("active", btns[i].getAttribute("data-rhythm") === r.id);
@@ -7002,18 +7003,21 @@ return function(text){
         ctx.fillStyle = "rgba(255,255,255," + (0.55 * (1 - flashAge / 0.18)).toFixed(3) + ")";
         ctx.fillRect(0, 0, w, h);
       }
-      /* QRS beep, pitch follows SpO2 like a real monitor */
-      var d = sinceBeat(nowT);
-      if(d >= 0 && d < 0.06){
-        var key = Math.round((nowT - d) * 10) + "";
-        if(key !== simLastBeatKey){
-          simLastBeatKey = key;
-          if(simSound && effSpo2){
-            ensureAudio();
-            qrsBeep(effSpo2);
-          }
-        }
+      /* QRS beep, pitch follows SpO2 like a real monitor.
+         Beep for a beat crossed since the last frame, so the
+         rate follows the displayed HR / rhythm even if a frame
+         drops; at most one beep per frame, and none after a
+         long gap (returning to the screen). No beep when there
+         is no pulse (VF / torsades / asystole / pulseless VT)
+         or no SpO2 reading — the crisis alarm sounds instead. */
+      if(simLastFrameT >= 0 && nowT - simLastFrameT < 1.5 &&
+         simSound && effSpo2 &&
+         (pacingState().capture || !simRhythm.noPulse) &&
+         beatTimesIn(simLastFrameT, nowT).length){
+        ensureAudio();
+        qrsBeep(effSpo2);
       }
+      simLastFrameT = nowT;
       /* Alarm sound: crisis burst repeats every 2.6 s, warning
          double beep every 6 s, unless sound is off. No text. */
       var nowMs = Date.now();
@@ -7053,14 +7057,21 @@ return function(text){
   document.querySelector('[data-go="sim"]').addEventListener("click", function(){
     ensureAudio();
     if(!simStart) simStart = Date.now();
+    simLastFrameT = -1;
     updateVitals(true);
     if(!simRAF) simRAF = requestAnimationFrame(drawMonitor);
   });
+  /* Any tap on the simulator resumes the audio context if the
+     phone suspended it (call, screen lock): sounds only ever
+     start after the user has interacted. */
+  $("view-sim").addEventListener("pointerdown", function(){ ensureAudio(); });
   $("simSoundBtn").addEventListener("click", function(){
     simSound = !simSound;
     this.textContent = simSound ? "SOUND ON" : "SOUND OFF";
     this.classList.toggle("off", !simSound);
+    this.setAttribute("aria-pressed", simSound ? "true" : "false");
     if(simSound){ ensureAudio(); simBeep(1, 880); alarmNextAt = 0; }
+    else stopChargeSound(); /* mute silences a charge whine at once */
   });
   $("syncBtn").addEventListener("click", function(){
     syncOn = !syncOn;
