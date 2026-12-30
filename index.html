@@ -450,7 +450,12 @@ if(location.hostname.endsWith(".github.io")){
   .big-btn .bt{font-family:"Barlow Condensed",sans-serif;font-size:clamp(18px,4.6vw,24px);line-height:1}
   .big-btn .bs{font-size:11px;font-weight:700;opacity:.9}
   #compBtn{background:linear-gradient(160deg,#34b45c,#1e7a3c);min-height:50px}
-  #compBtn.paused{background:linear-gradient(160deg,#e82e2e,#a91414)}
+  #compBtn.paused{background:linear-gradient(160deg,#e82e2e,#a91414);
+    animation:compFlash .72s ease-in-out infinite alternate}
+  @keyframes compFlash{
+    from{filter:brightness(.65);box-shadow:0 0 0 rgba(255,82,82,0)}
+    to{filter:brightness(1.35);box-shadow:0 0 26px rgba(255,82,82,.9)}}
+  @media (prefers-reduced-motion:reduce){#compBtn.paused{animation:none;filter:brightness(1.2)}}
   #compBtn .bt{font-size:clamp(20px,5.2vw,28px);white-space:nowrap}
   #shockBtn{background:linear-gradient(160deg,#f5b301,#d98a00);color:#231600;min-height:44px}
   #epiBtn{background:linear-gradient(160deg,#2b7fc4,#175a8f);min-height:44px}
@@ -1279,18 +1284,20 @@ if(location.hostname.endsWith(".github.io")){
   #view-voice .vg-small{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
   #view-voice .vg-small .small-btn{min-height:46px;font-size:13px;padding:4px 2px;
     line-height:1.15;border-radius:12px}
-  /* Pause / Start compressions (Beginner only): while
-     compressions run it says PAUSE COMPRESSIONS; once
-     tapped it says START COMPRESSIONS — it never stays on
-     Pause while compressions are stopped. Shown only while
-     a cycle is running; the 2:00 timer keeps running. */
+  /* Pause / Start compressions (Beginner): compressions and
+     CCF are controlled ONLY by this button — START begins
+     them, PAUSE stops them, START resumes them; rhythm,
+     shock and cycle taps never change them. While they run
+     it says PAUSE COMPRESSIONS; while stopped it says START
+     COMPRESSIONS. Shown through the cycle, the 2-minute
+     check and the next rhythm question, so Pause is always
+     pressable; the 2:00 timer keeps running either way. */
   #vgCompBtn{display:none;flex:none;width:100%;min-height:56px;border-radius:14px;
     background:linear-gradient(160deg,#34b45c,#1e7a3c);color:#fff;
     border:3px solid #4ade80;cursor:pointer;padding:6px 10px;
     transition:transform .08s ease}
   #vgCompBtn:active{transform:scale(.985)}
-  #view-voice[data-phase="steps"] #vgCompBtn,
-  #view-voice[data-phase="compress"] #vgCompBtn{display:block}
+  #view-voice[data-comp="show"] #vgCompBtn{display:block}
   #vgCompBtn .bt{display:block;font-family:"Barlow Condensed",sans-serif;
     font-weight:700;font-size:clamp(21px,5.8vw,32px);letter-spacing:1px;line-height:1.05;
     white-space:nowrap}
@@ -1615,7 +1622,7 @@ if(location.hostname.endsWith(".github.io")){
       <div class="stat">
         <div class="lab">CCF</div>
         <div class="val" id="ccfVal">—</div>
-        <div class="sub">target ≥ 80%</div>
+        <div class="sub" id="ccfSub">target ≥ 80%</div>
       </div>
       <div class="stat" id="pauseStat">
         <div class="lab">PAUSE</div>
@@ -1740,9 +1747,9 @@ if(location.hostname.endsWith(".github.io")){
       </div>
     </div>
 
-    <button id="vgCompBtn" aria-pressed="false" aria-label="Pause compressions">
-      <span class="bt" id="vgCompBtnT">❚❚ PAUSE COMPRESSIONS</span>
-      <span class="bs" id="vgCompBtnS">compressions are running</span>
+    <button id="vgCompBtn" aria-pressed="false" aria-label="Start compressions">
+      <span class="bt" id="vgCompBtnT">▶ START COMPRESSIONS</span>
+      <span class="bs" id="vgCompBtnS">CCF — · press START to start CCF</span>
     </button>
 
     <div class="vg-small">
@@ -4262,7 +4269,7 @@ return function(text){
     return {
       started:false, ended:false, endTs:0,
       startTs:0, compressing:false,
-      compAccum:0, compStartTs:0,
+      compAccum:0, compStartTs:0, ccfStartTs:0, ccfBaseMs:0,
       pauseStartTs:0, pauseCount:0, longestPause:0, pauseAlertBucket:0,
       cycleEndTs:0, cycleStartedTs:0, cycleNum:1,
       cycleWarned:false, cycleDone:false,
@@ -4314,7 +4321,22 @@ return function(text){
     return S.compAccum + (S.compressing ? t - S.compStartTs : 0);
   }
   function pauseMs(t){
-    return (S.started && !S.compressing) ? t - S.pauseStartTs : 0;
+    return (S.started && S.ccfStartTs && !S.compressing && S.pauseStartTs) ?
+      t - S.pauseStartTs : 0;
+  }
+  /* CCF counts only from the first START press: before it
+     there is no CCF at all. PAUSE freezes the whole CCF
+     calculation — compression time and the CCF clock both
+     stop, so the percentage stands still — and START
+     resumes both. The CCF clock starts from the code time
+     already elapsed before that first START, so a late
+     first START still shows in the fraction. Rhythm,
+     shock, drug and cycle taps never start or stop it. */
+  function ccfPct(t){
+    if(!S.ccfStartTs) return null;
+    var elapsed = S.ccfBaseMs + compMs(t);
+    if(elapsed <= 0) return 100;
+    return Math.round(compMs(t) / elapsed * 100);
   }
   function setStatus(msg){ $("statusLine").textContent = msg; }
   function logEvent(label, t){
@@ -4393,12 +4415,20 @@ return function(text){
       !S.hsDoneThisCycle && S.hsFlashAt > 0 && t >= S.hsFlashAt &&
       S.cycleEndTs > 0 && t < S.cycleEndTs;
   }
-  function startCode(quiet){
+  function startCode(quiet, withCompressions){
     ensureAudio();
     var t = now();
     S.started = true; S.startTs = t; S.startWall = t;
-    S.compressing = true; S.compStartTs = t; S.compAccum = 0;
-    logEvent("Code started — compressions on", t);
+    /* Only the START button starts compressions and CCF.
+       A rhythm / shock / drug tap that opens the code leaves
+       them off until START COMPRESSIONS is pressed. */
+    S.compressing = !!withCompressions;
+    S.compStartTs = withCompressions ? t : 0;
+    S.ccfStartTs = withCompressions ? t : 0;
+    S.ccfBaseMs = 0;
+    S.compAccum = 0;
+    logEvent(withCompressions ?
+      "Code started — compressions on, CCF counting" : "Code started", t);
     /* The 2-minute cycle itself starts with the rhythm
        decision: at once for Non-shockable, after the shock
        for Shockable. Until then the cycle box waits. */
@@ -4408,9 +4438,11 @@ return function(text){
     if(!quiet){
       if(S.rhythmPending){
         promptRhythm("Code started. Which rhythm do you see? Tap the picture.");
-      }else{
+      }else if(withCompressions){
         setStatus("Code running — compressions on. Cycle 1 of 2 minutes.");
         speak("Code started. Compressions on.");
+      }else{
+        setStatus("Code running — press START COMPRESSIONS to start CCF.");
       }
     }
     render();
@@ -4459,7 +4491,6 @@ return function(text){
 
     if(isDecision){
       if(startsNext){
-        resumeCompressions(t);
         S.cycleNum = S.rhythmForCycle;
         resetCycleGuide();
       }
@@ -4496,7 +4527,6 @@ return function(text){
         S.guideShock = false;
         S.guideAmio300 = false; S.guideAmio150 = false;
         S.guideEpi = meds.epi && !S.epiGivenThisCycle;
-        resumeCompressions(t);
         startCycleTimer(t);
         /* Hs & Ts waits for the epinephrine tap; in the
            no-epinephrine cycle it flashes immediately. */
@@ -4565,7 +4595,6 @@ return function(text){
          stays due and flashing. */
       S.plannedCycle = S.cycleNum; S.plannedRhythm = type;
       S.guideShock = false;
-      resumeCompressions(t);
       if(!S.cycleEndTs) startCycleTimer(t);
       var dueN = medsLabel(pendingMeds(S.guideMeds));
       if(dueN){
@@ -4590,7 +4619,6 @@ return function(text){
       S.plannedCycle = S.cycleNum; S.plannedRhythm = type;
       setGuideMeds(medsN);
       S.guideEpi = medsN.epi && !S.epiGivenThisCycle;
-      resumeCompressions(t);
       if(!S.cycleEndTs) startCycleTimer(t);
       if(S.guideEpi) S.hsFlashAt = 0;
       else if(!S.hsDoneThisCycle) S.hsFlashAt = t;
@@ -4620,10 +4648,13 @@ return function(text){
       render();
     });
   });
-  function resumeCompressions(t){
+  function startCompressions(t){
     if(S.compressing) return;
-    var p = t - S.pauseStartTs;
-    if(p > S.longestPause) S.longestPause = p;
+    if(!S.ccfStartTs){ S.ccfStartTs = t; S.ccfBaseMs = t - S.startTs; }
+    else if(S.pauseStartTs){
+      var p = t - S.pauseStartTs;
+      if(p > S.longestPause) S.longestPause = p;
+    }
     S.compressing = true; S.compStartTs = t; S.pauseAlertBucket = 0;
   }
   function pauseCompressions(t){
@@ -4637,9 +4668,11 @@ return function(text){
      the timer starts at the decision (Non-shockable) or
      right after the shock (Shockable). */
 
+  /* START / PAUSE toggle: this button alone starts and
+     stops compressions and CCF counting. */
   $("compBtn").addEventListener("click", function(){
     ensureAudio();
-    if(!S.started){ startCode(); return; }
+    if(!S.started){ startCode(false, true); return; }
     if(S.ended) return;
     var t = now();
     if(S.compressing){
@@ -4648,10 +4681,13 @@ return function(text){
       setStatus("Compressions paused — keep it under 10 seconds.");
       beep(1, 520);
     }else{
-      var wasPaused = t - S.pauseStartTs;
-      resumeCompressions(t);
-      logEvent("Compressions resumed after " + fmt(wasPaused) + " pause", t);
-      setStatus("Compressions resumed.");
+      var firstStart = !S.ccfStartTs;
+      var wasPaused = S.pauseStartTs ? t - S.pauseStartTs : 0;
+      startCompressions(t);
+      logEvent(firstStart ? "Compressions started — CCF counting" :
+        "Compressions restarted after " + fmt(wasPaused) + " pause", t);
+      setStatus(firstStart ? "Compressions started — CCF is counting." :
+        "Compressions started.");
       beep(1, 880);
     }
     render();
@@ -4706,7 +4742,6 @@ return function(text){
     S.shocks++;
     S.shockDeliveredThisCycle = true;
     logEvent("Shock " + S.shocks + " delivered (cycle " + S.cycleNum + ")", t);
-    resumeCompressions(t);
     startCycleTimer(t);
     S.hsDoneThisCycle = false; S.hsAnnounced = false;
     /* This cycle's due medication starts flashing now —
@@ -4830,7 +4865,6 @@ return function(text){
     if(S.ended) return;
     if(!S.started){ startCode(); return; }
     var t = now();
-    resumeCompressions(t);
     logEvent("Rhythm check — new 2-min cycle " + (S.cycleNum + 1), t);
     /* Manual rhythm check: the next cycle opens and the
        Shockable / Non-shockable buttons flash for the tap.
@@ -4865,7 +4899,7 @@ return function(text){
         S.compAccum += t - S.compStartTs;
         S.compressing = false;
       }
-      S.pauseStartTs = t;
+      if(S.ccfStartTs) S.pauseStartTs = t;
       S.rosc = true; S.roscAt = totalMs(t); S.roscCycle = S.cycleNum;
       S.ended = true; S.endTs = t; S.endWall = t;
       logEvent("ROSC — return of spontaneous circulation (cycle " +
@@ -4876,16 +4910,16 @@ return function(text){
         "Start post cardiac arrest care.", 2, 880);
       if(navigator.vibrate) navigator.vibrate([200,100,200]);
     }else{
-      if(!S.compressing){
+      if(!S.compressing && S.ccfStartTs && S.pauseStartTs){
         var p = t - S.pauseStartTs;
         if(p > S.longestPause) S.longestPause = p;
       }
       S.ended = true; S.endTs = t; S.endWall = t;
       logEvent("Code ended", t);
     }
-    var tot = totalMs(t), ccf = tot>0 ? Math.round(compMs(t)/tot*100) : 0;
+    var tot = totalMs(t), ccf = ccfPct(t);
     $("sumTotal").textContent = fmt(tot);
-    $("sumCcf").textContent = ccf + "%";
+    $("sumCcf").textContent = ccf === null ? "—" : ccf + "%";
     $("sumShocks").textContent = S.shocks;
     $("sumEpi").textContent = S.epiDoses;
     $("sumAmio").textContent = amioSummaryText();
@@ -4922,7 +4956,9 @@ return function(text){
   $("resumeBtn").addEventListener("click", function(){
     var shift = now() - S.endTs;
     S.startTs += shift;
-    if(S.compressing) S.compStartTs += shift; else S.pauseStartTs += shift;
+    if(S.ccfStartTs) S.ccfStartTs += shift;
+    if(S.compressing) S.compStartTs += shift;
+    else if(S.pauseStartTs) S.pauseStartTs += shift;
     if(S.cycleEndTs) S.cycleEndTs += shift;
     if(S.cycleStartedTs) S.cycleStartedTs += shift;
     if(S.hsFlashAt) S.hsFlashAt += shift;
@@ -5081,7 +5117,7 @@ return function(text){
     return {
       started: wallTime(S.startWall), ended: wallTime(S.endWall),
       total: fmt(tot), comp: fmt(compMs(t)),
-      ccf: (tot > 0 ? Math.round(compMs(t)/tot*100) : 0) + "%",
+      ccf: (ccfPct(t) === null ? "—" : ccfPct(t) + "%"),
       shocks: S.shocks, epi: S.epiDoses,
       outcome: S.rosc ? "ROSC at " + fmt(S.roscAt) + " (cycle " +
         S.roscCycle + ")" : (S.ended ? "Code ended — no ROSC recorded" : "—"),
@@ -5205,19 +5241,23 @@ return function(text){
       (S.ended ? "code ended" : "code running");
 
     var ccfEl = $("ccfVal");
-    if(!S.started || tot < 1000){ ccfEl.textContent = "—"; ccfEl.className = "val"; }
+    var ccf = ccfPct(t);
+    if(ccf === null){ ccfEl.textContent = "—"; ccfEl.className = "val"; }
     else{
-      var ccf = Math.round(compMs(t)/tot*100);
       ccfEl.textContent = ccf + "%";
       ccfEl.className = "val " + (ccf>=80 ? "good" : (ccf>=60 ? "mid" : "bad"));
     }
+    $("ccfSub").textContent = (S.started && !S.ccfStartTs) ?
+      "press START" : "target ≥ 80%";
 
     var p = pauseMs(t);
     $("pauseVal").textContent = fmt(p);
-    $("pauseStat").classList.toggle("alert", S.started && !S.compressing && p >= 10000);
+    $("pauseStat").classList.toggle("alert",
+      S.started && !!S.ccfStartTs && !S.compressing && p >= 10000);
     $("pauseSub").textContent = !S.started ? "—" :
       (S.compressing ? "compressions on" :
-        (p >= 10000 ? "RESUME COMPRESSIONS" : "paused · " + S.pauseCount + (S.pauseCount===1?" pause":" pauses")));
+        (!S.ccfStartTs ? "press START" :
+        (p >= 10000 ? "START COMPRESSIONS" : "paused · " + S.pauseCount + (S.pauseCount===1?" pause":" pauses"))));
 
     /* cycle: waiting for the rhythm tap, waiting for the
        shock, or counting the 2 minutes of compressions */
@@ -5341,15 +5381,21 @@ return function(text){
       $("compBtnT").textContent = "▶ START CODE";
       $("compBtnS").textContent = "starts total time and CCF — then tap the rhythm";
       compBtn.classList.remove("paused");
+      compBtn.setAttribute("aria-label", "Start code and compressions");
     }else if(S.compressing){
       $("compBtnT").textContent = "❚❚ PAUSE COMPRESSIONS";
       $("compBtnS").textContent = "for rhythm check / shock / airway";
       compBtn.classList.remove("paused");
+      compBtn.setAttribute("aria-label", "Pause compressions");
     }else{
-      $("compBtnT").textContent = "▶ RESUME COMPRESSIONS";
-      $("compBtnS").textContent = "paused " + fmt(p) + " — resume as soon as possible";
+      $("compBtnT").textContent = "▶ START COMPRESSIONS";
+      $("compBtnS").textContent = !S.ccfStartTs ?
+        "CCF starts when you press START" :
+        "paused " + fmt(p) + " — press START to restart";
       compBtn.classList.add("paused");
+      compBtn.setAttribute("aria-label", "Start compressions");
     }
+    compBtn.setAttribute("aria-pressed", S.compressing ? "true" : "false");
     $("shockSub").textContent = (S.guideShock && !S.ended) ?
       "TAP NOW · " + ordinalWord(S.shocks + 1) + " shock" :
       S.shocks + " given";
@@ -5375,14 +5421,14 @@ return function(text){
 
     /* pause over 10 seconds: the alert repeats every 5 seconds
        until compressions restart */
-    if(!S.compressing){
+    if(!S.compressing && S.ccfStartTs && S.pauseStartTs){
       var p = t - S.pauseStartTs;
       if(p > 10000){
         var bucket = Math.floor((p - 10000)/5000) + 1;
         if(bucket > S.pauseAlertBucket){
           S.pauseAlertBucket = bucket;
-          alertVoice("Resume compressions. Pause over ten seconds.", 3, 660);
-          setStatus("Pause " + fmt(p) + " — resume compressions now.");
+          alertVoice("Start compressions. Pause over ten seconds.", 3, 660);
+          setStatus("Pause " + fmt(p) + " — press START COMPRESSIONS now.");
           if(navigator.vibrate) navigator.vibrate(150);
         }
       }
@@ -5496,13 +5542,28 @@ return function(text){
     return { phase:"idle", cycle:0, shocks:0, epi:0, amio:0,
       amio300:false, amio150:false, plan:freshMedPlan(),
       lastEpiCycle:-99, startTs:0, endTs:0, cycleEndTs:0,
-      compPaused:false, compPauseStartTs:0,
+      compRunning:false, compPauseStartTs:0,
+      ccfStartTs:0, ccfBaseMs:0, compAccum:0, compStartTs:0,
       askStartTs:0, warned15:false, spoken:"", steps:[], stepIdx:0,
       events:[], outcome:"", prevPhase:"", prevPrompt:null, prevSpoken:"" };
   }
   var vg = vgFresh();
   function vgLog(label){
     vg.events.push({at: vg.startTs ? now() - vg.startTs : 0, label: label});
+  }
+  /* CCF counts only from the first START press, exactly as
+     in Expert: before it there is no CCF, PAUSE freezes the
+     whole CCF calculation so the percentage stands still,
+     and START resumes it. The CCF clock starts from the
+     guide time already elapsed before that first START. */
+  function vgCompMs(t){
+    return vg.compAccum + (vg.compRunning ? t - vg.compStartTs : 0);
+  }
+  function vgCcfText(t){
+    if(!vg.ccfStartTs) return "\u2014";
+    var elapsed = vg.ccfBaseMs + vgCompMs(t);
+    if(elapsed <= 0) return "100%";
+    return Math.round(vgCompMs(t) / elapsed * 100) + "%";
   }
 
   function vgRenderSteps(){
@@ -5552,20 +5613,27 @@ return function(text){
       (asking || vg.phase === "steps" || vg.phase === "compress" || vg.phase === "check"));
     $("vgEndBtn").disabled = !(vg.startTs &&
       vg.phase !== "rosc" && vg.phase !== "ended");
-    /* Pause / Start compressions: the label always names
-       what the next tap does — PAUSE while compressions
-       run, START while they are stopped. */
+    /* Start / Pause compressions: the label always names
+       what the next tap does — START while compressions are
+       stopped (including before the first START, when CCF
+       has not begun), PAUSE while they run. Shown through
+       the cycle, the check and the next rhythm question. */
+    $("view-voice").dataset.comp =
+      (vg.phase === "steps" || vg.phase === "compress" ||
+       vg.phase === "check" ||
+       (vg.phase === "ask" && vg.cycle > 0)) ? "show" : "hide";
     var compBtn = $("vgCompBtn");
-    compBtn.classList.toggle("paused", vg.compPaused);
-    compBtn.setAttribute("aria-pressed", vg.compPaused ? "true" : "false");
+    compBtn.classList.toggle("paused", !vg.compRunning);
+    compBtn.setAttribute("aria-pressed", vg.compRunning ? "true" : "false");
     compBtn.setAttribute("aria-label",
-      vg.compPaused ? "Start compressions" : "Pause compressions");
-    $("vgCompBtnT").textContent = vg.compPaused ?
-      "\u25b6 START COMPRESSIONS" : "\u275a\u275a PAUSE COMPRESSIONS";
-    $("vgCompBtnS").textContent = vg.compPaused ?
-      "paused " + fmt(t - vg.compPauseStartTs) +
-        " \u00b7 timer keeps running \u2014 tap to restart" :
-      "compressions are running";
+      vg.compRunning ? "Pause compressions" : "Start compressions");
+    $("vgCompBtnT").textContent = vg.compRunning ?
+      "\u275a\u275a PAUSE COMPRESSIONS" : "\u25b6 START COMPRESSIONS";
+    $("vgCompBtnS").textContent = vg.compRunning ?
+      "CCF " + vgCcfText(t) + " \u00b7 compressions are running" :
+      (!vg.ccfStartTs ? "CCF \u2014 \u00b7 press START to start CCF" :
+        "paused " + fmt(t - vg.compPauseStartTs) +
+        " \u00b7 CCF " + vgCcfText(t) + " \u00b7 tap START to restart");
     var timer = $("vgTimer");
     timer.classList.toggle("ask", asking || vg.phase === "check");
     if(vg.phase === "compress"){
@@ -5623,7 +5691,6 @@ return function(text){
      Switch roles and Check pulse appear together in ONE box;
      one tap confirms all three, then the question again. */
   function vgCheck(early){
-    vg.compPaused = false; vg.compPauseStartTs = 0;
     vgLog((early ? "Rhythm check requested early" : "2 minutes complete") +
       " — cycle " + vg.cycle);
     vg.phase = "check";
@@ -5647,7 +5714,6 @@ return function(text){
   function vgChoose(id){
     vgUnlock();
     if(vg.phase !== "ask") return;
-    vg.compPaused = false; vg.compPauseStartTs = 0;
     var r = ARREST_RHYTHMS[id];
     if(!r) return;
     var shockable = r.shockable;
@@ -5848,24 +5914,32 @@ return function(text){
       if(vg.spoken) vgAlert(vg.spoken, 1, 880);
     }
   });
-  /* Pause / Start compressions (Beginner only). Pausing
-     stops neither the 2:00 timer nor the step sequence —
-     it records the pause, says so out loud, and the button
-     becomes START COMPRESSIONS until it is tapped again. */
+  /* Start / Pause compressions: this button alone starts
+     and stops compressions and CCF counting — rhythm,
+     shock and cycle taps never do. Pausing stops neither
+     the 2:00 timer nor the step sequence. */
   $("vgCompBtn").addEventListener("click", function(){
     vgUnlock();
-    if(vg.phase !== "steps" && vg.phase !== "compress") return;
-    if(!vg.compPaused){
-      vg.compPaused = true;
-      vg.compPauseStartTs = now();
+    if(vg.phase !== "steps" && vg.phase !== "compress" &&
+       vg.phase !== "check" &&
+       !(vg.phase === "ask" && vg.cycle > 0)) return;
+    var t = now();
+    if(vg.compRunning){
+      vg.compAccum += t - vg.compStartTs;
+      vg.compRunning = false;
+      vg.compPauseStartTs = t;
       vgLog("Compressions paused (cycle " + vg.cycle + ")");
       vgAlert("Compressions paused. Press start compressions to resume.", 1, 520);
       if(navigator.vibrate) navigator.vibrate(80);
     }else{
-      var pausedFor = now() - vg.compPauseStartTs;
-      vg.compPaused = false;
+      var firstStart = !vg.ccfStartTs;
+      var pausedFor = vg.compPauseStartTs ? t - vg.compPauseStartTs : 0;
+      if(firstStart){ vg.ccfStartTs = t; vg.ccfBaseMs = t - vg.startTs; }
+      vg.compRunning = true;
+      vg.compStartTs = t;
       vg.compPauseStartTs = 0;
-      vgLog("Compressions restarted after " + fmt(pausedFor) + " pause");
+      vgLog(firstStart ? "Compressions started — CCF counting" :
+        "Compressions restarted after " + fmt(pausedFor) + " pause");
       vgAlert("Start compressions.", 1, 880);
       if(navigator.vibrate) navigator.vibrate(80);
     }
@@ -5908,7 +5982,11 @@ return function(text){
   }
   function vgFinish(isRosc){
     if(!vg.startTs || vg.phase === "rosc" || vg.phase === "ended") return;
-    vg.compPaused = false; vg.compPauseStartTs = 0;
+    if(vg.compRunning){
+      vg.compAccum += now() - vg.compStartTs;
+      vg.compRunning = false;
+      vg.compPauseStartTs = now();
+    }
     vg.prevPhase = vg.phase;
     vg.prevSpoken = vg.spoken;
     vg.prevPrompt = { phase: $("vgPhase").textContent,
@@ -6037,6 +6115,9 @@ return function(text){
     vg.startTs += shift;
     if(vg.cycleEndTs) vg.cycleEndTs += shift;
     if(vg.askStartTs) vg.askStartTs += shift;
+    if(vg.ccfStartTs) vg.ccfStartTs += shift;
+    if(vg.compRunning) vg.compStartTs += shift;
+    else if(vg.compPauseStartTs) vg.compPauseStartTs += shift;
     vg.phase = vg.prevPhase || "ask";
     vg.endTs = 0;
     vg.outcome = "";
@@ -6093,7 +6174,7 @@ return function(text){
       if(left <= 0){ vgCheck(); return; }
       vgRender();
     } else if((vg.phase === "ask" && vg.cycle > 0) || vg.phase === "check" ||
-               vg.compPaused){
+               vg.phase === "steps"){
       vgRender();
     }
     /* Some phones leave speechSynthesis stuck in a paused
