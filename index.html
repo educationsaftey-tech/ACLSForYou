@@ -4244,7 +4244,7 @@ return function(text){
     vf:       { name:"VF", kind:"vfCoarse", shockable:true,
                 say:"V F. Ventricular fibrillation. Shockable." },
     vt:       { name:"Pulseless VT", kind:"vt", shockable:true,
-                say:"Pulseless V T. Shockable." },
+                say:"Pulseless V-tach. Shockable." },
     pea:      { name:"PEA", kind:"nsr", shockable:false,
                 say:"P E A. Pulseless electrical activity. Non-shockable." },
     asystole: { name:"Asystole", kind:"asystole", shockable:false,
@@ -6345,10 +6345,14 @@ return function(text){
          [{t:0, morph:"narrow", tDelay:0, tAmp:0}]);
      },
      patternDur:0.6, beatTimes:[0]},
-    {id:"vt", name:"VT", full:"Ventricular Tachycardia", hr:168, bp:null, spo2:null, etco2:11, rr:0, arrest:"VTACH",
-     /* Regular monomorphic wide complexes, discordant T. */
+    {id:"vt", name:"VT", full:"Ventricular Tachycardia", hr:168, bp:[86,52], spo2:93, etco2:26, rr:24,
+     /* VT WITH a pulse: pleth and arterial traces run and a BP
+        shows. The instructor sets the BP himself (tap the BP
+        box) — down to 0/0 if he wants it pulseless; selecting
+        VT never forces BP zero or a flat line on its own.
+        Regular monomorphic wide complexes, discordant T. */
      ecg:function(t){ return periodicBeat(t, 60/168, "vt", 0, 0, 0); },
-     beatPeriod:60/168, noPulse:true},
+     beatPeriod:60/168},
     {id:"torsades", name:"TDP", full:"Torsades de Pointes", hr:null, bp:null, spo2:null, etco2:9, rr:0,
      arrest:"TORSADES", noPulse:true,
      ecg:function(t){
@@ -6842,11 +6846,26 @@ return function(text){
     stopChargeSound();
     refreshDefibUI();
   }
+  /* SYNC is one-shot, like a real defibrillator: once a shock
+     is delivered the sync markers and the button dot go out
+     and the display is back exactly as it was before SYNC was
+     pressed. The instructor presses SYNC again for the next
+     synchronized shock. */
+  function setSync(on){
+    syncOn = on;
+    $("syncBtn").classList.toggle("on", syncOn);
+    $("syncBtn").setAttribute("aria-pressed", syncOn ? "true" : "false");
+    if(!syncOn && shockPending){
+      shockPending = false;
+      refreshDefibUI();
+    }
+  }
   function deliverShock(){
     shockPending = false;
     shocksGiven++;
     shockAt = simTime();
     disarm();
+    if(syncOn) setSync(false);
     if(simSound){ ensureAudio(); playShockSound(); }
   }
 
@@ -6880,7 +6899,10 @@ return function(text){
     effSpo2 = effSpo2Val;
     effHr = effHrVal;
     effSys = effBp ? effBp[0] : null;
-    bpTraceScale = effBp ? Math.max(0.22, Math.min(1.15, effBp[0] / 120)) : 1;
+    /* Arterial trace scales with systolic; at an instructor-set
+       0 it goes flat — his choice, never the rhythm's. */
+    bpTraceScale = effBp ? (effBp[0] === 0 ? 0 :
+      Math.max(0.22, Math.min(1.15, effBp[0] / 120))) : 1;
     plethScale = effSpo2Val === null ? 1 :
       Math.max(0.25, Math.min(1, (effSpo2Val - 45) / 55));
     $("vHr").textContent = effHrVal === null ? "---" :
@@ -7155,13 +7177,7 @@ return function(text){
     else stopChargeSound(); /* mute silences a charge whine at once */
   });
   $("syncBtn").addEventListener("click", function(){
-    syncOn = !syncOn;
-    this.classList.toggle("on", syncOn);
-    this.setAttribute("aria-pressed", syncOn ? "true" : "false");
-    if(!syncOn && shockPending){
-      shockPending = false;
-      refreshDefibUI();
-    }
+    setSync(!syncOn);
   });
   $("rhythmHideBtn").addEventListener("click", function(){
     var grid = $("rhythmGrid");
@@ -7284,10 +7300,15 @@ return function(text){
   function editorStep(key, dir){
     if(editorKind === "bp"){
       editorVal[key] += dir * 5;
-      editorVal.sys = Math.max(40, Math.min(260, editorVal.sys));
-      editorVal.dia = Math.max(20, Math.min(180, editorVal.dia));
-      if(editorVal.sys < editorVal.dia + 15){
-        if(key === "sys") editorVal.dia = editorVal.sys - 15;
+      /* The instructor may take the BP all the way to 0/0
+         himself (e.g. VT he wants pulseless); nothing else
+         forces it there. */
+      editorVal.sys = Math.max(0, Math.min(260, editorVal.sys));
+      editorVal.dia = Math.max(0, Math.min(180, editorVal.dia));
+      if(editorVal.sys === 0){
+        editorVal.dia = 0;
+      }else if(editorVal.sys < editorVal.dia + 15){
+        if(key === "sys") editorVal.dia = Math.max(0, editorVal.sys - 15);
         else editorVal.sys = editorVal.dia + 15;
       }
       manualBp = {sys:editorVal.sys, dia:editorVal.dia};
